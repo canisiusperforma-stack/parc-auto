@@ -1,36 +1,32 @@
 # Gestion et réservation d'un parc automobile
 
-Application web **React → Node.js/Express → MySQL** : véhicules, conducteurs, réservations avec contrôle des chevauchements, entretiens, **facturation avec reçus de paiement et contrats de mise à disposition**, tableau de bord et alertes.
+Application web **React → Node.js/Express → MongoDB** : véhicules, conducteurs, réservations avec contrôle des chevauchements, entretiens, **facturation avec reçus de paiement et contrats de mise à disposition**, tableau de bord et alertes.
 
 ```
-database/schema.sql   Création de la base (16 tables + rôles, catégories, paramètres)
-database/migrations/  Mises à jour pour une base existante (001_billing.sql)
-backend/              API REST Express 5 (JWT, rôles, validation, tests)
+database/schema.sql   Schéma SQL d'origine (référence, non utilisé avec MongoDB)
+backend/              API REST Express 5 (JWT, rôles, validation, Mongoose, tests)
 frontend/             Interface React (Vite, React Router, Axios)
 ```
 
 ## Installation
 
-Prérequis : Node.js ≥ 22, MySQL/MariaDB (XAMPP convient).
+Prérequis : Node.js ≥ 22, MongoDB (local ou distant).
 
 ```bash
-# 1. Base de données (MySQL démarré)
-mysql -u root < database/schema.sql
-#    Base créée avant le module de facturation ? Appliquer une seule fois :
-#    mysql -u root parc_auto < database/migrations/001_billing.sql
-
-# 2. API
+# 1. API
 cd backend
 npm install
-cp .env.example .env        # puis renseigner DB_PASSWORD et un JWT_SECRET long et aléatoire
+cp .env.example .env        # puis renseigner MONGODB_URI et un JWT_SECRET long et aléatoire
 npm run seed                # comptes et véhicules de démonstration (facultatif)
 npm run dev                 # http://localhost:5000/api
 
-# 3. Interface (autre terminal)
+# 2. Interface (autre terminal)
 cd frontend
 npm install
 npm run dev                 # http://localhost:5173
 ```
+
+Pour les emails en démonstration : si le quota du SMTP configuré est dépassé (Gmail renvoie `550-5.4.5 Daily user sending limit exceeded`), lancez `cd backend && npm run smtp:test`. Le script crée un compte SMTP de test gratuit (Ethereal), met à jour `backend/.env` et affiche les identifiants de la boîte web `https://ethereal.email` où les messages sont consultables. Redémarrez l'API après le changement.
 
 Comptes de démonstration (mot de passe `Parc2026!`) :
 
@@ -49,7 +45,7 @@ Comptes de démonstration (mot de passe `Parc2026!`) :
 cd backend && npm test
 ```
 
-26 tests d'intégration sur une base dédiée `parc_auto_test` (recréée à chaque exécution, la base principale n'est jamais touchée) : authentification, droits par rôle, validation, workflow de réservation, chevauchements, validations concurrentes, conducteurs, confidentialité, tableau de bord, facturation (montants, paiements partiels, dépassement, numéros de reçu en concurrence), contrats et paramètres.
+Tests d'intégration sur une base MongoDB dédiée `parc_auto_test` (recréée à chaque exécution, la base principale n'est jamais touchée) : authentification, droits par rôle, validation, workflow de réservation, chevauchements, validations concurrentes, conducteurs, confidentialité, tableau de bord, facturation (montants, paiements partiels, dépassement, numéros de reçu en concurrence), contrats et paramètres. MongoDB doit être démarré.
 
 ## Règles métier
 

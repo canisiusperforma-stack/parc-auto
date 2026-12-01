@@ -28,6 +28,7 @@ export const MAINTENANCE_TYPE = {
 };
 export const INVOICE_STATUS = { unpaid: 'Impayée', partial: 'Partiellement payée', paid: 'Payée', cancelled: 'Annulée' };
 export const PAYMENT_METHOD = { especes: 'Espèces', mobile_money: 'Mobile money', virement: 'Virement bancaire', cheque: 'Chèque', carte: 'Carte bancaire' };
+export const PAYMENT_STATUS = { pending: 'En attente', validated: 'Validé', rejected: 'Rejeté' };
 export const ALERT_LABEL = {
   insurance: 'Assurance',
   technical_inspection: 'Contrôle technique',

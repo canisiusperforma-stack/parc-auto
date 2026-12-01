@@ -1,0 +1,9 @@
+Ce diagramme de classes représente la structure globale d'une plateforme de gestion de 
+parc automobile et de location de véhicules, organisée en sept modules fonctionnels. 
+Il permet de gérer les utilisateurs, les rôles et les permissions, ainsi que les véhicules, 
+les catégories et les conducteurs. Il assure également le processus de location à travers 
+les réservations, les contrats, les factures et les paiements. Il intègre un assistant 
+intelligent basé sur l'IA et le RAG pour faciliter la recherche d'informations dans une 
+base de connaissances, ainsi que des fonctionnalités de marketing, de communication et 
+d'analyse. Enfin, il permet de suivre les performances du système et de gérer le déploiement
+des différentes versions de l'application.

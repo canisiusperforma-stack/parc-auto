@@ -1,60 +1,93 @@
-import db from '../config/db.js';
+import { Invoice, Payment, Reservation, User, Vehicle, Driver, Contract } from '../models/index.js';
 import { STAFF } from '../middlewares/auth.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 import { parseBody, str, int, num, datetime, enumOf, nowSql } from '../utils/validate.js';
-import { whereBuilder, withTransaction } from '../utils/sql.js';
+import { insertRow, withTransaction } from '../utils/sql.js';
 import { getOrg } from '../services/settings.js';
 import { nextNumber } from '../services/documentNumbers.js';
-import {
-  createContractIfMissing, createInvoice, invoiceTotal, recalcInvoice, round2,
-} from '../services/billing.js';
+import { createContractIfMissing, createInvoice, invoiceTotal, paymentDeadlineFor, recalcInvoice, round2 } from '../services/billing.js';
+import * as automation from '../services/automation.js';
 
 const isStaff = (user) => STAFF.includes(user.role);
 export const PAYMENT_METHODS = ['especes', 'mobile_money', 'virement', 'cheque', 'carte'];
 
-// ------------------------------------------------------------------ factures
+function isValidatedPayment(p) { return p?.status === 'validated' || !p?.status; }
 
-const INVOICE_SELECT = `SELECT i.*, r.user_id, r.destination, r.purpose, r.passengers, r.start_at, r.end_at, r.status AS reservation_status,
-    u.first_name, u.last_name, u.email, u.phone,
-    v.registration, v.brand, v.model,
-    (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) AS paid
-  FROM invoices i
-  JOIN reservations r ON r.id = i.reservation_id
-  JOIN users u ON u.id = r.user_id
-  LEFT JOIN vehicles v ON v.id = r.vehicle_id`;
+async function enrichInvoice(inv) {
+  if (!inv) return null;
+  const [r, payments] = await Promise.all([
+    Reservation.findOne({ id: inv.reservation_id }).lean(),
+    Payment.find({ invoice_id: inv.id }).lean(),
+  ]);
+  const [u, v] = await Promise.all([
+    r ? User.findOne({ id: r.user_id }).lean() : null,
+    r?.vehicle_id ? Vehicle.findOne({ id: r.vehicle_id }).lean() : null,
+  ]);
+  const paid = round2(payments.reduce((s, p) => s + (isValidatedPayment(p) ? Number(p.amount || 0) : 0), 0));
+  const pending = round2(payments.reduce((s, p) => s + (p.status === 'pending' ? Number(p.amount || 0) : 0), 0));
+  return {
+    ...inv,
+    payment_deadline: inv.payment_deadline || paymentDeadlineFor(r),
+    user_id: r?.user_id ?? null,
+    destination: r?.destination ?? null,
+    purpose: r?.purpose ?? null,
+    passengers: r?.passengers ?? null,
+    start_at: r?.start_at ?? null,
+    end_at: r?.end_at ?? null,
+    reservation_status: r?.status ?? null,
+    first_name: u?.first_name ?? null,
+    last_name: u?.last_name ?? null,
+    email: u?.email ?? null,
+    phone: u?.phone ?? null,
+    registration: v?.registration ?? null,
+    brand: v?.brand ?? null,
+    model: v?.model ?? null,
+    paid,
+    pending_amount: pending,
+  };
+}
 
-/** Charge une facture ; 404 (et non 403) si l'utilisateur n'est ni le personnel ni le demandeur. */
-async function loadInvoice(id, user, conn = db) {
-  const [[inv]] = await conn.query(`${INVOICE_SELECT} WHERE i.id = ?`, [id]);
-  if (!inv || !(isStaff(user) || inv.user_id === user.id)) throw notFound('Facture introuvable');
-  return inv;
+async function loadInvoice(id, user) {
+  const inv = await Invoice.findOne({ id: Number(id) }).lean();
+  if (!inv) throw notFound('Facture introuvable');
+  const full = await enrichInvoice(inv);
+  if (!(isStaff(user) || full.user_id === user.id)) throw notFound('Facture introuvable');
+  return full;
 }
 
 export async function listInvoices(req, res) {
-  const w = whereBuilder();
-  if (!isStaff(req.user)) w.add('r.user_id = ?', req.user.id);
-  if (req.query.status) w.add('i.status = ?', String(req.query.status));
-  const [rows] = await db.query(`${INVOICE_SELECT} ${w.sql} ORDER BY i.id DESC`, w.params);
-  res.json(rows.map((i) => ({ ...i, balance: i.status === 'cancelled' ? 0 : round2(i.total - i.paid) })));
+  let filter = {};
+  if (!isStaff(req.user)) {
+    const myRes = await Reservation.find({ user_id: req.user.id }, { id: 1 }).lean();
+    filter.reservation_id = { $in: myRes.map((r) => r.id) };
+  }
+  if (req.query.status) filter.status = String(req.query.status);
+  const rows = await Invoice.find(filter).sort({ id: -1 }).lean();
+  const enriched = await Promise.all(rows.map(enrichInvoice));
+  res.json(enriched.map((i) => ({ ...i, balance: i.status === 'cancelled' ? 0 : round2(i.total - i.paid) })));
 }
 
-/** Document complet d'une facture : en-tête, client, prestation, paiements et solde. */
 export async function getInvoice(req, res) {
   const inv = await loadInvoice(req.params.id, req.user);
-  const [payments] = await db.query(
-    `SELECT p.id, p.receipt_number, p.amount, p.method, p.reference, p.paid_at,
-            CONCAT(u.first_name, ' ', u.last_name) AS recorded_by_name
-       FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
-      WHERE p.invoice_id = ? ORDER BY p.id`,
-    [inv.id],
-  );
+  const payments = await Payment.find({ invoice_id: inv.id }).sort({ id: 1 }).lean();
+  const recByIds = [...new Set(payments.map((p) => p.recorded_by).filter(Boolean))];
+  const users = await User.find({ id: { $in: recByIds } }, { id: 1, first_name: 1, last_name: 1 }).lean();
+  const umap = Object.fromEntries(users.map((u) => [u.id, `${u.first_name} ${u.last_name}`]));
+  const payRows = payments.map((p) => ({
+    id: p.id, receipt_number: p.receipt_number, amount: p.amount, method: p.method, reference: p.reference, paid_at: p.paid_at,
+    status: p.status || 'validated', recorded_by_name: umap[p.recorded_by] ?? null,
+  }));
+
+  const pending = round2(payments.reduce((s, p) => s + (p.status === 'pending' ? Number(p.amount || 0) : 0), 0));
   res.json({
-    org: await getOrg(db),
+    org: await getOrg(null),
     invoice: {
-      id: inv.id, number: inv.number, issue_date: inv.issue_date, status: inv.status, notes: inv.notes,
+      id: inv.id, number: inv.number, issue_date: inv.issue_date, payment_deadline: inv.payment_deadline, status: inv.status, notes: inv.notes,
       days: inv.days, unit_price: inv.unit_price, discount: inv.discount,
       subtotal: round2(inv.days * inv.unit_price), total: inv.total,
-      paid: round2(inv.paid), balance: inv.status === 'cancelled' ? 0 : round2(inv.total - inv.paid),
+      paid: round2(inv.paid), pending,
+      balance: inv.status === 'cancelled' ? 0 : round2(inv.total - inv.paid),
+      user_id: inv.user_id,
     },
     client: { name: `${inv.first_name} ${inv.last_name}`, email: inv.email, phone: inv.phone },
     reservation: {
@@ -62,7 +95,7 @@ export async function getInvoice(req, res) {
       passengers: inv.passengers, start_at: inv.start_at, end_at: inv.end_at,
     },
     vehicle: inv.registration ? { registration: inv.registration, brand: inv.brand, model: inv.model } : null,
-    payments,
+    payments: payRows,
   });
 }
 
@@ -73,11 +106,11 @@ export async function createInvoiceForReservation(req, res) {
     discount: num({ min: 0 }),
     notes: str({ max: 255 }),
   });
-  const id = await withTransaction(db, (conn) => createInvoice(conn, Number(req.params.id), req.user.id, overrides));
+  const id = await withTransaction(null, (conn) => createInvoice(conn, Number(req.params.id), req.user.id, overrides));
   res.status(201).json({ id });
+  void automation.onInvoiceCreated(id);
 }
 
-/** Ajuste jours / prix / remise / note. Le nouveau total ne peut pas descendre sous ce qui a déjà été payé. */
 export async function updateInvoice(req, res) {
   const changes = parseBody(req.body, {
     days: int({ min: 1, max: 3650, notNull: true }),
@@ -86,28 +119,26 @@ export async function updateInvoice(req, res) {
     notes: str({ max: 255 }),
   }, { partial: true });
 
-  await withTransaction(db, async (conn) => {
-    const [[inv]] = await conn.query('SELECT * FROM invoices WHERE id = ? FOR UPDATE', [req.params.id]);
+  await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const inv = await Invoice.findOne({ id: Number(req.params.id) }).session(session || null);
     if (!inv) throw notFound('Facture introuvable');
     if (inv.status === 'cancelled') throw conflict('Une facture annulée ne peut pas être modifiée');
 
-    const next = { ...inv, ...changes };
+    const next = { days: inv.days, unit_price: inv.unit_price, discount: inv.discount, notes: inv.notes, ...changes };
     if (next.discount > next.days * next.unit_price) throw badRequest('La remise ne peut pas dépasser le montant de la location');
     const total = invoiceTotal(next);
 
-    const [[{ paid }]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE invoice_id = ?', [inv.id]);
+    const pays = await Payment.find({ invoice_id: inv.id }).session(session || null).lean();
+    const paid = round2(pays.reduce((s, p) => s + Number(p.amount || 0), 0));
     if (total < paid - 0.005) throw conflict(`Le total (${total}) ne peut pas être inférieur aux paiements déjà reçus (${paid})`);
 
-    await conn.query(
-      'UPDATE invoices SET days = ?, unit_price = ?, discount = ?, notes = ?, total = ? WHERE id = ?',
-      [next.days, next.unit_price, next.discount, next.notes, total, inv.id],
-    );
+    await Invoice.updateOne({ id: inv.id }, { $set: { ...next, total } }, session ? { session } : {});
+    inv.total = total;
     await recalcInvoice(conn, inv.id);
   });
   await getInvoice(req, res);
 }
-
-// ------------------------------------------------------------------ paiements & reçus
 
 export async function addPayment(req, res) {
   const data = parseBody(req.body, {
@@ -119,55 +150,169 @@ export async function addPayment(req, res) {
   const paidAt = data.paid_at ?? nowSql();
   if (paidAt > nowSql()) throw badRequest('La date du paiement ne peut pas être dans le futur');
 
-  const paymentId = await withTransaction(db, async (conn) => {
-    const [[inv]] = await conn.query('SELECT id, total, status FROM invoices WHERE id = ? FOR UPDATE', [req.params.id]);
+  const paymentId = await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const inv = await Invoice.findOne({ id: Number(req.params.id) }).session(session || null).lean();
     if (!inv) throw notFound('Facture introuvable');
     if (inv.status === 'cancelled') throw conflict('Cette facture est annulée');
 
-    const [[{ paid }]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE invoice_id = ?', [inv.id]);
+    const payments = await Payment.find({ invoice_id: inv.id }).session(session || null).lean();
+    const paid = round2(payments.reduce((s, p) => s + (isValidatedPayment(p) ? Number(p.amount || 0) : 0), 0));
     const remaining = round2(inv.total - paid);
     if (remaining <= 0) throw conflict('Cette facture est déjà entièrement payée');
     if (data.amount > remaining + 0.005) throw conflict(`Le montant dépasse le solde restant (${remaining})`);
 
-    const receipt = await nextNumber(conn, 'receipt');
-    const [ins] = await conn.query(
-      'INSERT INTO payments (receipt_number, invoice_id, amount, method, reference, paid_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [receipt, inv.id, data.amount, data.method, data.reference ?? null, paidAt, req.user.id],
+    // Remet `paid_amount` à jour si des écritures anciennes l'avaient laissé obsolète.
+    if (Math.abs(Number(inv.paid_amount || 0) - paid) > 0.005) {
+      await Invoice.updateOne(
+        { id: inv.id, paid_amount: Number(inv.paid_amount || 0) },
+        { $set: { paid_amount: paid } },
+        session ? { session } : {},
+      );
+    }
+    // Incrément atomique sous condition : même sans transaction (MongoDB standalone),
+    // deux paiements concurrents ne peuvent pas tous deux dépasser le solde.
+    const reserved = await Invoice.updateOne(
+      {
+        id: inv.id,
+        status: { $ne: 'cancelled' },
+        $expr: { $lte: [{ $add: ['$paid_amount', data.amount] }, '$total'] },
+      },
+      { $inc: { paid_amount: data.amount } },
+      session ? { session } : {},
     );
+    if (!reserved.matchedCount) throw conflict(`Le montant dépasse le solde restant (${remaining})`);
+
+    const receipt = await nextNumber(conn, 'receipt');
+    const id = await insertRow(Payment, {
+      receipt_number: receipt,
+      invoice_id: inv.id,
+      amount: data.amount,
+      method: data.method,
+      reference: data.reference ?? null,
+      status: 'validated',
+      paid_at: paidAt,
+      recorded_by: req.user.id,
+      validated_by: req.user.id,
+      validated_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    }, session);
     await recalcInvoice(conn, inv.id);
-    return ins.insertId;
+    return id;
   });
   res.status(201).json({ id: paymentId });
+  void automation.onPaymentRecorded(paymentId);
 }
 
-/** Correction d'une saisie erronée (administrateur). Le numéro de reçu supprimé n'est pas réutilisé. */
-export async function deletePayment(req, res) {
-  await withTransaction(db, async (conn) => {
-    const [[p]] = await conn.query('SELECT id, invoice_id FROM payments WHERE id = ? FOR UPDATE', [req.params.id]);
+export async function submitPayment(req, res) {
+  const data = parseBody(req.body, {
+    reference: str({ required: true, max: 120 }),
+    method: enumOf(PAYMENT_METHODS),
+  });
+  const invoiceId = Number(req.params.id);
+  const paymentId = await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const inv = await Invoice.findOne({ id: invoiceId }).session(session || null).lean();
+    if (!inv) throw notFound('Facture introuvable');
+    const full = await enrichInvoice(inv);
+    if (full.user_id !== req.user.id) throw notFound('Facture introuvable');
+    if (inv.status === 'cancelled') throw conflict('Cette facture est annulée');
+
+    const payments = await Payment.find({ invoice_id: inv.id }).session(session || null).lean();
+    const paid = round2(payments.reduce((s, p) => s + (isValidatedPayment(p) ? Number(p.amount || 0) : 0), 0));
+    const pending = round2(payments.reduce((s, p) => s + (p.status === 'pending' ? Number(p.amount || 0) : 0), 0));
+    const remaining = round2(inv.total - paid);
+    if (remaining <= 0) throw conflict('Cette facture est déjà entièrement payée');
+    if (pending > 0) throw conflict('Un paiement est déjà en attente de validation pour cette facture');
+
+    const now = new Date().toISOString();
+    const id = await insertRow(Payment, {
+      invoice_id: inv.id,
+      amount: remaining,
+      method: data.method || 'mobile_money',
+      reference: data.reference,
+      status: 'pending',
+      paid_at: now,
+      recorded_by: req.user.id,
+      validated_by: null,
+      validated_at: null,
+      created_at: now,
+    }, session);
+    return id;
+  });
+  res.status(201).json({ id: paymentId, status: 'pending' });
+  void automation.onPaymentSubmitted(paymentId);
+}
+
+export async function validatePayment(req, res) {
+  const paymentId = Number(req.params.paymentId);
+  const result = await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const p = await Payment.findOne({ id: paymentId }).session(session || null).lean();
     if (!p) throw notFound('Paiement introuvable');
-    await conn.query('DELETE FROM payments WHERE id = ?', [p.id]);
+    if (p.status === 'validated' && p.receipt_number) return { id: p.id, already: true };
+    if (p.status === 'rejected') throw conflict('Ce paiement a été rejeté');
+
+    const inv = await Invoice.findOne({ id: p.invoice_id }).session(session || null).lean();
+    if (!inv) throw notFound('Facture introuvable');
+    if (inv.status === 'cancelled') throw conflict('Facture annulée');
+
+    const payments = await Payment.find({ invoice_id: inv.id }).session(session || null).lean();
+    const paid = round2(payments.reduce((s, x) => s + (x.id !== p.id && isValidatedPayment(x) ? Number(x.amount || 0) : 0), 0));
+    const remaining = round2(inv.total - paid);
+    if (Number(p.amount) > remaining + 0.005) throw conflict(`Le montant dépasse le solde restant (${remaining})`);
+
+    const receipt = p.receipt_number || await nextNumber(conn, 'receipt');
+    await Payment.updateOne(
+      { id: p.id },
+      { $set: { status: 'validated', receipt_number: receipt, validated_by: req.user.id, validated_at: new Date().toISOString() } },
+      session ? { session } : {},
+    );
+    await recalcInvoice(conn, inv.id);
+    return { id: p.id, receipt_number: receipt };
+  });
+  res.json(result);
+  if (!result.already) void automation.onPaymentValidated(paymentId);
+}
+
+export async function rejectPayment(req, res) {
+  const paymentId = Number(req.params.paymentId);
+  const { reason } = parseBody(req.body || {}, { reason: str({ max: 255 }) });
+  const p = await Payment.findOne({ id: paymentId }).lean();
+  if (!p) throw notFound('Paiement introuvable');
+  if (p.status === 'validated') throw conflict('Un paiement validé ne peut pas être rejeté');
+  if (p.status === 'rejected') return res.json({ id: p.id, status: 'rejected' });
+  await Payment.updateOne({ id: p.id }, { $set: { status: 'rejected', rejection_reason: reason || null, validated_by: req.user.id, validated_at: new Date().toISOString() } });
+  res.json({ id: p.id, status: 'rejected' });
+  void automation.onPaymentRejected(paymentId, reason);
+}
+
+export async function deletePayment(req, res) {
+  await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const p = await Payment.findOne({ id: Number(req.params.id) }).session(session || null).lean();
+    if (!p) throw notFound('Paiement introuvable');
+    await Payment.deleteOne({ id: p.id }, session ? { session } : {});
     await recalcInvoice(conn, p.invoice_id);
   });
   res.status(204).end();
 }
 
-/** Reçu de paiement : la pièce justificative remise au client. */
 export async function getReceipt(req, res) {
-  const [[p]] = await db.query('SELECT * FROM payments WHERE id = ?', [req.params.id]);
+  const p = await Payment.findOne({ id: Number(req.params.id) }).lean();
   if (!p) throw notFound('Reçu introuvable');
+  if (p.status === 'pending' || p.status === 'rejected' || !p.receipt_number) throw conflict('Aucun reçu disponible pour un paiement en attente ou rejeté');
   const inv = await loadInvoice(p.invoice_id, req.user);
 
-  const [[{ paid_until }]] = await db.query(
-    'SELECT COALESCE(SUM(amount), 0) AS paid_until FROM payments WHERE invoice_id = ? AND id <= ?',
-    [p.invoice_id, p.id],
-  );
-  const [[cashier]] = await db.query("SELECT CONCAT(first_name, ' ', last_name) AS name FROM users WHERE id = ?", [p.recorded_by ?? 0]);
+  const pays = await Payment.find({ invoice_id: p.invoice_id, id: { $lte: p.id } }).lean();
+  const paid_until = round2(pays.reduce((s, x) => s + (isValidatedPayment(x) ? Number(x.amount || 0) : 0), 0));
+  const cashier = p.recorded_by ? await User.findOne({ id: p.recorded_by }).lean() : null;
 
   res.json({
-    org: await getOrg(db),
+    org: await getOrg(null),
     receipt: {
       id: p.id, number: p.receipt_number, amount: p.amount, method: p.method, reference: p.reference, paid_at: p.paid_at,
-      balance_after: round2(inv.total - paid_until), recorded_by: cashier?.name ?? null,
+      balance_after: round2(inv.total - paid_until), recorded_by: cashier ? `${cashier.first_name} ${cashier.last_name}` : null,
     },
     invoice: { id: inv.id, number: inv.number, total: inv.total },
     client: { name: `${inv.first_name} ${inv.last_name}`, email: inv.email, phone: inv.phone },
@@ -176,64 +321,50 @@ export async function getReceipt(req, res) {
   });
 }
 
-// ------------------------------------------------------------------ contrats
-
-/** Génère (ou retrouve) le contrat d'une réservation validée. */
 export async function createContract(req, res) {
-  const { id, created } = await withTransaction(db, (conn) => createContractIfMissing(conn, Number(req.params.id), req.user.id));
+  const { id, created } = await withTransaction(null, (conn) => createContractIfMissing(conn, Number(req.params.id), req.user.id));
   res.status(created ? 201 : 200).json({ id, created });
 }
 
 export async function getContract(req, res) {
-  const [[c]] = await db.query(
-    `SELECT c.id AS contract_id, c.number, c.issued_at, c.signed_at,
-            r.id AS reservation_id, r.user_id, r.driver_id, r.start_at, r.end_at, r.destination, r.purpose, r.passengers,
-            r.status AS reservation_status, r.mileage_start, r.mileage_end, r.driver_requested,
-            u.first_name, u.last_name, u.email, u.phone,
-            v.registration, v.brand, v.model, v.year, v.color, v.fuel_type, v.transmission, v.seats, v.mileage AS current_mileage,
-            v.insurance_company, v.insurance_expiry,
-            d.first_name AS d_first, d.last_name AS d_last, d.phone AS d_phone, d.license_number, d.license_category,
-            i.number AS invoice_number, i.total AS invoice_total
-       FROM reservations r
-       JOIN users u ON u.id = r.user_id
-       LEFT JOIN contracts c ON c.reservation_id = r.id
-       LEFT JOIN vehicles v ON v.id = r.vehicle_id
-       LEFT JOIN drivers d ON d.id = r.driver_id
-       LEFT JOIN invoices i ON i.reservation_id = r.id AND i.status <> 'cancelled'
-      WHERE r.id = ?`,
-    [req.params.id],
-  );
+  const r = await Reservation.findOne({ id: Number(req.params.id) }).lean();
+  if (!r) throw notFound('Réservation introuvable');
 
-  const assignedDriver = req.user.driver_id != null && c?.driver_id === req.user.driver_id;
-  if (!c || !(isStaff(req.user) || c.user_id === req.user.id || assignedDriver)) throw notFound('Réservation introuvable');
-  if (!c.contract_id) throw notFound('Aucun contrat n\'a encore été généré pour cette réservation');
+  const assignedDriver = req.user.driver_id != null && r.driver_id === req.user.driver_id;
+  if (!(isStaff(req.user) || r.user_id === req.user.id || assignedDriver)) throw notFound('Réservation introuvable');
+
+  const [c, u, v, d, inv] = await Promise.all([
+    Contract.findOne({ reservation_id: r.id }).lean(),
+    User.findOne({ id: r.user_id }).lean(),
+    r.vehicle_id ? Vehicle.findOne({ id: r.vehicle_id }).lean() : null,
+    r.driver_id ? Driver.findOne({ id: r.driver_id }).lean() : null,
+    Invoice.findOne({ reservation_id: r.id, status: { $ne: 'cancelled' } }).lean(),
+  ]);
+
+  if (!c) throw notFound("Aucun contrat n'a encore été généré pour cette réservation");
 
   res.json({
-    org: await getOrg(db),
-    contract: { id: c.contract_id, number: c.number, issued_at: c.issued_at, signed_at: c.signed_at },
-    client: { name: `${c.first_name} ${c.last_name}`, email: c.email, phone: c.phone },
+    org: await getOrg(null),
+    contract: { id: c.id, number: c.number, issued_at: c.issued_at, signed_at: c.signed_at },
+    client: u ? { name: `${u.first_name || ''} ${u.last_name || ''}`.trim() || '—', email: u.email ?? null, phone: u.phone ?? null } : null,
     reservation: {
-      id: c.reservation_id, status: c.reservation_status, start_at: c.start_at, end_at: c.end_at, destination: c.destination,
-      purpose: c.purpose, passengers: c.passengers, mileage_start: c.mileage_start, mileage_end: c.mileage_end,
+      id: r.id, status: r.status, start_at: r.start_at, end_at: r.end_at, destination: r.destination,
+      purpose: r.purpose, passengers: r.passengers, mileage_start: r.mileage_start, mileage_end: r.mileage_end,
     },
-    vehicle: c.registration
-      ? {
-          registration: c.registration, brand: c.brand, model: c.model, year: c.year, color: c.color, fuel_type: c.fuel_type,
-          transmission: c.transmission, seats: c.seats, mileage: c.mileage_start ?? c.current_mileage,
-          insurance_company: c.insurance_company, insurance_expiry: c.insurance_expiry,
-        }
-      : null,
-    driver: c.d_first
-      ? { name: `${c.d_first} ${c.d_last}`, phone: c.d_phone, license_number: c.license_number, license_category: c.license_category }
-      : null,
-    invoice: c.invoice_number ? { number: c.invoice_number, total: c.invoice_total } : null,
+    vehicle: v ? {
+      registration: v.registration, brand: v.brand, model: v.model, year: v.year, color: v.color, fuel_type: v.fuel_type,
+      transmission: v.transmission, seats: v.seats, mileage: r.mileage_start ?? v.mileage,
+      insurance_company: v.insurance_company, insurance_expiry: v.insurance_expiry,
+    } : null,
+    driver: d ? { name: `${d.first_name} ${d.last_name}`, phone: d.phone, license_number: d.license_number, license_category: d.license_category } : null,
+    invoice: inv ? { number: inv.number, total: inv.total } : null,
   });
 }
 
 export async function signContract(req, res) {
-  const [result] = await db.query('UPDATE contracts SET signed_at = ? WHERE id = ? AND signed_at IS NULL', [nowSql(), req.params.id]);
-  if (!result.affectedRows) {
-    const [[exists]] = await db.query('SELECT id FROM contracts WHERE id = ?', [req.params.id]);
+  const result = await Contract.updateOne({ id: Number(req.params.id), signed_at: null }, { $set: { signed_at: nowSql() } });
+  if (!result.matchedCount) {
+    const exists = await Contract.findOne({ id: Number(req.params.id) }).lean();
     if (!exists) throw notFound('Contrat introuvable');
     throw conflict('Ce contrat est déjà signé');
   }

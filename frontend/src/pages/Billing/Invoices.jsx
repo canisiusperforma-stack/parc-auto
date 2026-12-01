@@ -55,7 +55,7 @@ export default function Invoices() {
                   <td>
                     {/* href conservé (nouvel onglet, copie du lien) ; un clic simple ouvre le modal. */}
                     <a
-                      href={`/invoices/${i.id}`}
+                      href={`/app/invoices/${i.id}`}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                         e.preventDefault();
@@ -65,7 +65,10 @@ export default function Invoices() {
                       <strong>{i.number}</strong>
                     </a>
                   </td>
-                  <td className="nowrap">{formatDate(i.issue_date)}</td>
+                  <td className="nowrap">
+                    {formatDate(i.issue_date)}
+                    {i.payment_deadline && <small className="muted">Échéance {formatDate(i.payment_deadline)}</small>}
+                  </td>
                   {staff && <td>{i.first_name} {i.last_name}</td>}
                   <td className="cell-2">{i.destination}<small className="muted">{i.brand} {i.model} {i.registration}</small></td>
                   <td className="num nowrap">{formatMoney(i.total)}</td>

@@ -78,13 +78,14 @@ export default function Users() {
       <DataState loading={users.loading} error={users.error} empty={users.data?.length === 0}>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Statut</th><th>Créé le</th><th /></tr></thead>
+            <thead><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Vérification</th><th>Statut</th><th>Créé le</th><th /></tr></thead>
             <tbody>
               {users.data?.map((u) => (
                 <tr key={u.id}>
                   <td>{u.first_name} {u.last_name}</td>
                   <td>{u.email}</td>
                   <td>{ROLE_LABEL[u.role]}</td>
+                  <td><Badge status={u.email_verified ? 'validated' : 'pending'} label={u.email_verified ? 'Vérifié' : 'Non vérifié'} /></td>
                   <td><Badge status={u.active ? 'available' : 'unavailable'} label={u.active ? 'Actif' : 'Désactivé'} /></td>
                   <td>{formatDate(u.created_at)}</td>
                   <td className="row-actions">

@@ -62,7 +62,7 @@ export default function VehicleDetail() {
   return (
     <>
       <PageHeader title={v ? `${v.brand} ${v.model}` : 'Véhicule'}>
-        <Link className="btn btn-ghost" to="/vehicles"><Icon name="arrowLeft" size={16} />Retour</Link>
+        <Link className="btn btn-ghost" to="/app/vehicles"><Icon name="arrowLeft" size={16} />Retour</Link>
       </PageHeader>
       <DataState loading={loading} error={error}>
         {v && (

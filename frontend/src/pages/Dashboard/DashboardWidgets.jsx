@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import useCountUp from '../../hooks/useCountUp.js';
 import { Badge } from '../../components/ui.jsx';
 import { Icon } from '../../components/Icons.jsx';
+import { FleetStatusChart } from '../../components/Charts.jsx';
 import {
   ALERT_LABEL, RESERVATION_STATUS, VEHICLE_STATUS, formatDate, formatDateTime, formatMoney, vehicleLabel,
 } from '../../utils/format.js';
@@ -10,7 +11,7 @@ import {
 
 const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function Hero({ firstName, summary, figure, figureLabel, pending, staff }) {
+export function Hero({ firstName, summary, figure, figureLabel, pending, staff, canRequest = true }) {
   const shown = useCountUp(figure);
   const today = capitalize(new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
 
@@ -22,9 +23,9 @@ export function Hero({ firstName, summary, figure, figureLabel, pending, staff }
         <h1>{new Date().getHours() < 18 ? 'Bonjour' : 'Bonsoir'}, {firstName}</h1>
         <p className="hero-sub">{summary}</p>
         <div className="hero-actions">
-          <Link className="btn btn-light" to="/reservations?new=1"><Icon name="plus" size={16} />Nouvelle réservation</Link>
+          {canRequest && <Link className="btn btn-light" to="/app/reservations?new=1"><Icon name="plus" size={16} />Nouvelle réservation</Link>}
           {staff && pending > 0 && (
-            <Link className="btn btn-outline-light" to="/reservations?status=pending">Traiter les demandes ({pending})</Link>
+            <Link className="btn btn-outline-light" to="/app/reservations?status=pending">Traiter les demandes ({pending})</Link>
           )}
         </div>
       </div>
@@ -50,7 +51,7 @@ function Step({ step, value, last }) {
   const attention = step.key === 'pending' && value > 0;
   return (
     <Link
-      to={`/reservations?status=${step.key}`}
+      to={`/app/reservations?status=${step.key}`}
       className={`step step-${step.tone}${attention ? ' attention' : ''}${last ? ' last' : ''}`}
     >
       <span className="step-num">{shown}</span>
@@ -88,36 +89,40 @@ export function FleetCard({ vehicles }) {
     <div className="card dash-card">
       <header className="card-head">
         <h2>État du parc</h2>
-        <Link to="/vehicles">{total} véhicule{total > 1 ? 's' : ''} →</Link>
+        <Link to="/app/vehicles">{total} véhicule{total > 1 ? 's' : ''} →</Link>
       </header>
 
       {total === 0 ? (
         <p className="muted">Aucun véhicule enregistré.</p>
       ) : (
         <>
-          <div className="fleet-bar" role="img" aria-label={`Répartition des ${total} véhicules par statut`}>
-            {shown.map((s, i) => (
-              <span
-                key={s}
-                className="seg"
-                tabIndex={0}
-                style={{ flexGrow: vehicles[s], '--c': `var(--st-${s})`, animationDelay: `${i * 90}ms` }}
-              >
-                <span className="tip">{VEHICLE_STATUS[s]} · {vehicles[s]} ({share(vehicles[s])} %)</span>
-              </span>
-            ))}
+          <div className="fleet-visual">
+            <div className="fleet-chart"><FleetStatusChart vehicles={vehicles} /></div>
+            <div className="fleet-details">
+              <div className="fleet-bar" role="img" aria-label={`Répartition des ${total} véhicules par statut`}>
+                {shown.map((s, i) => (
+                  <span
+                    key={s}
+                    className="seg"
+                    tabIndex={0}
+                    style={{ flexGrow: vehicles[s], '--c': `var(--st-${s})`, animationDelay: `${i * 90}ms` }}
+                  >
+                    <span className="tip">{VEHICLE_STATUS[s]} · {vehicles[s]} ({share(vehicles[s])} %)</span>
+                  </span>
+                ))}
+              </div>
+              <ul className="legend">
+                {FLEET_ORDER.map((s) => (
+                  <li key={s} className={vehicles[s] === 0 ? 'zero' : undefined}>
+                    <span className="sw" style={{ '--c': `var(--st-${s})` }} />
+                    <Link to={`/app/vehicles?status=${s}`}>{VEHICLE_STATUS[s]}</Link>
+                    <strong>{vehicles[s]}</strong>
+                    <span className="muted">{share(vehicles[s])} %</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
-
-          <ul className="legend">
-            {FLEET_ORDER.map((s) => (
-              <li key={s} className={vehicles[s] === 0 ? 'zero' : undefined}>
-                <span className="sw" style={{ '--c': `var(--st-${s})` }} />
-                <Link to={`/vehicles?status=${s}`}>{VEHICLE_STATUS[s]}</Link>
-                <strong>{vehicles[s]}</strong>
-                <span className="muted">{share(vehicles[s])} %</span>
-              </li>
-            ))}
-          </ul>
         </>
       )}
     </div>
@@ -139,7 +144,7 @@ export function BillingCard({ invoices, staff }) {
     <div className="card dash-card">
       <header className="card-head">
         <h2>{staff ? 'Facturation' : 'Mes factures'}</h2>
-        <Link to="/invoices">Détails →</Link>
+        <Link to="/app/invoices">Détails →</Link>
       </header>
 
       {active.length === 0 ? (
@@ -169,7 +174,7 @@ export function Agenda({ rows, showRequester }) {
     <div className="card dash-card">
       <header className="card-head">
         <h2>Prochaines réservations</h2>
-        <Link to="/reservations">Tout voir →</Link>
+        <Link to="/app/reservations">Tout voir →</Link>
       </header>
       {rows.length === 0 ? (
         <div className="empty-state compact"><Icon name="calendar" size={30} /><p>Aucune réservation à venir.</p></div>

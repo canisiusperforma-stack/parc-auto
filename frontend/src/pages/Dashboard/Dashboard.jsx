@@ -1,6 +1,10 @@
 import { useAuth } from '../../context/AuthContext.jsx';
 import useFetch from '../../hooks/useFetch.js';
 import { DataState } from '../../components/ui.jsx';
+import AiInsights from '../../components/AiInsights.jsx';
+import AiFleetHealth from '../../components/AiFleetHealth.jsx';
+import AiForecast from '../../components/AiForecast.jsx';
+import AdvancedOps from '../../components/AdvancedOps.jsx';
 import { isStaff } from '../../utils/format.js';
 import { Agenda, AlertsCard, BillingCard, FleetCard, Hero, Pipeline } from './DashboardWidgets.jsx';
 
@@ -20,7 +24,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const staff = isStaff(user);
   const { data, loading, error } = useFetch('/dashboard');
-  const invoices = useFetch(user.role === 'driver' ? null : '/invoices'); // le conducteur n'a pas accès à la facturation
+  const invoices = useFetch(user.role === 'driver' ? null : '/invoices');
 
   return (
     <DataState loading={loading} error={error}>
@@ -44,6 +48,12 @@ export default function Dashboard() {
               <Agenda rows={data.upcoming} showRequester />
               <AlertsCard alerts={data.alerts} />
             </div>
+            <div className="dash-grid dash-grid-b">
+              <AiFleetHealth />
+              <AiForecast />
+            </div>
+            <AdvancedOps />
+            <AiInsights />
           </div>
         ) : (
           <div className="dash">
@@ -57,8 +67,10 @@ export default function Dashboard() {
               figure={data.upcoming.length}
               figureLabel={`réservation${data.upcoming.length > 1 ? 's' : ''} à venir`}
               pending={0}
+              canRequest={user.role !== 'driver'}
             />
             <Pipeline reservations={data.reservations} />
+            <AiInsights compact />
             <div className="dash-grid dash-grid-b">
               <Agenda rows={data.upcoming} showRequester={false} />
               {user.role !== 'driver' && <BillingCard invoices={invoices.data} staff={false} />}

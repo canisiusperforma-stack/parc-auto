@@ -190,6 +190,24 @@ const PATHS = {
       <circle cx="12" cy="12" r="3" />
     </>
   ),
+  spark: (
+    <>
+      <path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4L12 3z" />
+      <path d="M19 4l.6 1.5L21 6l-1.4.5L19 8l-.6-1.5L17 6l1.4-.5L19 4zM5 16l.8 2L8 18.8l-2.2.7L5 21.5l-.8-2L2 18.8l2.2-.7L5 16z" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </>
+  ),
+  chart: (
+    <>
+      <path d="M3 3v18h18" />
+      <path d="M7 16v-5M12 16V8M17 16v-3" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 20, className = '' }) {

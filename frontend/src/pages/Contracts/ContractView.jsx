@@ -70,7 +70,7 @@ export default function ContractView({ reservationId: idProp, onClose }) {
   );
 
   return (
-    <DocumentPage title={`Contrat ${c.number}`} backTo="/reservations" onClose={onClose} actions={actions} notice={<>{notice}<Alert>{actionError}</Alert></>}>
+    <DocumentPage title={`Contrat ${c.number}`} backTo="/app/reservations" onClose={onClose} actions={actions} notice={<>{notice}<Alert>{actionError}</Alert></>}>
       {signed && <Stamp tone="green">SIGNÉ</Stamp>}
       <DocHeader org={org} kind="CONTRAT DE MISE À DISPOSITION D'UN VÉHICULE" number={c.number} dateLabel={`Établi le ${formatDateLong(c.issued_at)}`} />
 

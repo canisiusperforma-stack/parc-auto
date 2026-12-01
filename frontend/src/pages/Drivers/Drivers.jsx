@@ -10,7 +10,7 @@ import { DRIVER_STATUS, RESERVATION_STATUS, formatDate, formatDateTime, formatKm
 
 const EMPTY = {
   first_name: '', last_name: '', phone: '', email: '', address: '', license_number: '',
-  license_category: '', license_expiry: '', status: 'available', hire_date: '',
+  license_category: '', license_expiry: '', status: 'available', hire_date: '', password: '',
 };
 
 function DriverForm({ driver, onClose, onSaved }) {
@@ -35,7 +35,7 @@ function DriverForm({ driver, onClose, onSaved }) {
         <Field label="Prénom *"><input required {...bind('first_name')} /></Field>
         <Field label="Nom *"><input required {...bind('last_name')} /></Field>
         <Field label="Téléphone"><input {...bind('phone')} /></Field>
-        <Field label="Email"><input type="email" {...bind('email')} /></Field>
+        <Field label="Email (pour le compte conducteur)"><input type="email" {...bind('email')} /></Field>
         <Field label="Adresse" wide><input {...bind('address')} /></Field>
         <Field label="N° de permis *"><input required {...bind('license_number')} /></Field>
         <Field label="Catégorie de permis"><input maxLength={10} {...bind('license_category')} /></Field>
@@ -43,6 +43,10 @@ function DriverForm({ driver, onClose, onSaved }) {
         <Field label="Date d'embauche"><input type="date" {...bind('hire_date')} /></Field>
         <Field label="Statut">
           <Select {...bind('status')}>{Object.entries(DRIVER_STATUS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>
+        </Field>
+        <Field label="Mot de passe du compte (8 caractères min.)" wide>
+          <input type="password" autoComplete="new-password" minLength={8} {...bind('password')} />
+          <small className="muted">Laissez vide pour conserver le mot de passe actuel. Un mot de passe par défaut est créé si besoin.</small>
         </Field>
         <div className="field-wide actions">
           <button type="button" className="btn btn-ghost" onClick={onClose}>Annuler</button>
@@ -118,15 +122,16 @@ export default function Drivers() {
       <DataState loading={drivers.loading} error={drivers.error} empty={drivers.data?.length === 0}>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Nom</th><th>Téléphone</th><th>Permis</th><th>Expiration</th><th>Statut</th><th /></tr></thead>
+            <thead><tr><th>Nom</th><th>Téléphone</th><th>Permis</th><th>Expiration</th><th>Statut</th><th>Compte</th><th /></tr></thead>
             <tbody>
               {drivers.data?.map((d) => (
-                <tr key={d.id}>
+                <tr key={d.user_id ? `u-${d.user_id}` : `d-${d.id}`}>
                   <td>{d.first_name} {d.last_name}</td>
                   <td>{d.phone ?? '—'}</td>
                   <td>{d.license_number} {d.license_category && <small className="muted">({d.license_category})</small>}</td>
                   <td className={d.license_expiry < today() ? 'text-danger' : undefined}>{formatDate(d.license_expiry)}</td>
                   <td><Badge status={d.status} label={DRIVER_STATUS[d.status]} /></td>
+                  <td>{d.has_user || d.user_id ? <Badge status="available" label="Oui" /> : <span className="muted">Non</span>}</td>
                   <td className="row-actions">
                     <button className="btn btn-ghost btn-sm" onClick={() => setModal({ type: 'missions', driver: d })}>Missions</button>
                     <button className="btn btn-ghost btn-sm" onClick={() => setModal({ type: 'form', driver: d })}>Modifier</button>

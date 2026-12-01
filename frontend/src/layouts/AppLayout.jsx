@@ -4,17 +4,20 @@ import { useAuth } from '../context/AuthContext.jsx';
 import useTheme from '../hooks/useTheme.js';
 import { Icon } from '../components/Icons.jsx';
 import { confirmAction } from '../components/ui.jsx';
+import AiAssistant from '../components/AiAssistant.jsx';
+import NotificationBell from '../components/NotificationBell.jsx';
 import { ROLE_LABEL } from '../utils/format.js';
 
 const NAV = [
-  { to: '/', label: 'Tableau de bord', icon: 'dashboard', end: true },
-  { to: '/vehicles', label: 'Véhicules', icon: 'car' },
-  { to: '/reservations', label: 'Réservations', icon: 'calendar' },
-  { to: '/invoices', label: 'Facturation', icon: 'receipt', roles: ['admin', 'manager', 'user'] },
-  { to: '/drivers', label: 'Conducteurs', icon: 'user', roles: ['admin', 'manager'] },
-  { to: '/maintenance', label: 'Entretiens', icon: 'wrench', roles: ['admin', 'manager'] },
-  { to: '/users', label: 'Utilisateurs', icon: 'shield', roles: ['admin'] },
-  { to: '/settings', label: 'Paramètres', icon: 'settings', roles: ['admin'] },
+  { to: '/app', label: 'Tableau de bord', icon: 'dashboard', end: true },
+  { to: '/app/vehicles', label: 'Véhicules', icon: 'car' },
+  { to: '/app/reservations', label: 'Réservations', icon: 'calendar' },
+  { to: '/app/invoices', label: 'Facturation', icon: 'receipt', roles: ['admin', 'manager', 'user'] },
+  { to: '/app/drivers', label: 'Conducteurs', icon: 'user', roles: ['admin', 'manager'] },
+  { to: '/app/maintenance', label: 'Entretiens', icon: 'wrench', roles: ['admin', 'manager'] },
+  { to: '/app/knowledge', label: 'Base IA (RAG)', icon: 'spark', roles: ['admin', 'manager'] },
+  { to: '/app/users', label: 'Utilisateurs', icon: 'shield', roles: ['admin'] },
+  { to: '/app/settings', label: 'Paramètres', icon: 'settings', roles: ['admin'] },
 ];
 
 export default function AppLayout() {
@@ -69,7 +72,8 @@ export default function AppLayout() {
           >
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={19} />
           </button>
-          <NavLink to="/profile" className="user-chip">
+          <NotificationBell />
+          <NavLink to="/app/profile" className="user-chip">
             <span className="avatar">{initials}</span>
             <span className="user-meta">
               <strong>{user.first_name} {user.last_name}</strong>
@@ -84,6 +88,7 @@ export default function AppLayout() {
         {/* La clé relance l'animation d'entrée à chaque changement de page. */}
         <main className="content" key={location.pathname}><Outlet /></main>
       </div>
+      <AiAssistant />
     </div>
   );
 }

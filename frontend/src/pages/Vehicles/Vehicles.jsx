@@ -81,7 +81,7 @@ export default function Vehicles() {
             <tbody>
               {vehicles.data?.map((v) => (
                 <tr key={v.id}>
-                  <td><Link to={`/vehicles/${v.id}`}>{v.registration}</Link></td>
+                  <td><Link to={`/app/vehicles/${v.id}`}>{v.registration}</Link></td>
                   <td>{v.brand} {v.model} {v.year && <small className="muted">{v.year}</small>}</td>
                   <td>{v.category_name ?? '—'}</td>
                   <td>{FUEL[v.fuel_type]}</td>

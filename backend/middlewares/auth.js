@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
-import db from '../config/db.js';
+import { User, Role, Driver } from '../models/index.js';
 import { HttpError, forbidden } from '../utils/httpError.js';
+import { ensureDriverProfile } from '../services/driverProfiles.js';
 
 export const ROLES = { ADMIN: 'admin', MANAGER: 'manager', USER: 'user', DRIVER: 'driver' };
 export const STAFF = [ROLES.ADMIN, ROLES.MANAGER];
@@ -11,7 +12,6 @@ export function signToken(userId) {
   });
 }
 
-/** Vérifie le JWT puis recharge l'utilisateur : un compte désactivé ou un rôle modifié prend effet immédiatement. */
 export async function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -24,19 +24,29 @@ export async function authenticate(req, _res, next) {
     throw new HttpError(401, 'Session invalide ou expirée');
   }
 
-  const [rows] = await db.query(
-    `SELECT u.id, u.first_name, u.last_name, u.email, u.phone, u.active, r.name AS role,
-            d.id AS driver_id
-       FROM users u
-       JOIN roles r ON r.id = u.role_id
-       LEFT JOIN drivers d ON d.user_id = u.id
-      WHERE u.id = ?`,
-    [payload.sub],
-  );
-  const user = rows[0];
-  if (!user || !user.active) throw new HttpError(401, 'Compte introuvable ou désactivé');
+  const user = await User.findOne({ id: Number(payload.sub) }).lean();
+  if (!user || !user.active || !user.email_verified) throw new HttpError(401, 'Compte introuvable, non vérifié ou désactivé');
 
-  req.user = user;
+  const role = await Role.findOne({ id: user.role_id }).lean();
+  let driver = await Driver.findOne({ user_id: user.id }, { id: 1 }).lean();
+  // Un compte créé avec le rôle « driver » doit être affectable : on lui crée
+  // son profil conducteur s'il n'existe pas encore.
+  if (!driver && role?.name === 'driver') {
+    driver = await ensureDriverProfile({ ...user, role_id: user.role_id });
+  }
+
+  req.user = {
+    id: user.id,
+    first_name: user.first_name,
+    last_name: user.last_name,
+    email: user.email,
+    phone: user.phone ?? null,
+    active: user.active,
+    role: role?.name,
+    // Un ancien conducteur (devenu user/admin) ne doit pas conserver l'accès
+    // aux réservations qui lui étaient affectées.
+    driver_id: role?.name === ROLES.DRIVER ? (driver?.id ?? null) : null,
+  };
   next();
 }
 

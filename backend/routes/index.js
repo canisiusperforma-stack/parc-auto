@@ -11,6 +11,10 @@ import * as maintenance from '../controllers/maintenanceController.js';
 import * as dashboard from '../controllers/dashboardController.js';
 import * as billing from '../controllers/billingController.js';
 import * as settings from '../controllers/settingsController.js';
+import * as ai from '../controllers/aiController.js';
+import * as knowledge from '../controllers/knowledgeController.js';
+import * as notifications from '../controllers/notificationController.js';
+import * as automationCtrl from '../controllers/automationController.js';
 
 const router = Router();
 const staff = authorize(...STAFF);
@@ -23,7 +27,19 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
   message: { message: 'Trop de tentatives de connexion, réessayez dans quelques minutes' },
 });
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Trop de tentatives, réessayez dans quelques minutes' },
+});
 router.post('/auth/login', loginLimiter, auth.login);
+router.post('/auth/register', registerLimiter, auth.register);
+router.post('/auth/verify-email', registerLimiter, auth.verifyEmail);
+router.post('/auth/resend-verification', registerLimiter, auth.resendVerification);
+router.get('/auth/google', auth.googleAuth);
+router.get('/auth/google/callback', auth.googleCallback);
 
 // Tout ce qui suit exige un jeton valide.
 router.use(authenticate);
@@ -34,6 +50,26 @@ router.put('/auth/me', auth.updateProfile);
 router.put('/auth/password', auth.changePassword);
 
 router.get('/dashboard', dashboard.stats);
+
+// --- Notifications in-app ---
+router.get('/notifications', notifications.list);
+router.put('/notifications/read-all', notifications.readAll);
+router.put('/notifications/:id/read', notifications.readOne);
+
+// --- Automatisation avancée & analytiques ---
+router.post('/automation/run-reminders', staff, automationCtrl.runReminders);
+router.get('/analytics/overview', staff, automationCtrl.analytics);
+router.get('/emails/outbox', staff, automationCtrl.emailOutbox);
+
+// --- IA & assistance (RAG local) ---
+router.get('/ai/insights', ai.insights);
+router.get('/ai/recommend-vehicles', ai.recommend);
+router.post('/ai/assistant', ai.assistant);
+router.get('/ai/fleet-health', staff, ai.fleet);
+router.get('/ai/forecast', staff, ai.forecast);
+router.get('/ai/documents', knowledge.list);
+router.post('/ai/documents', staff, knowledge.uploadMiddleware, knowledge.create);
+router.delete('/ai/documents/:id', staff, knowledge.remove);
 
 // --- Utilisateurs (administrateur) ---
 router.use('/users', authorize(ROLES.ADMIN));
@@ -86,7 +122,10 @@ router.get('/invoices', billable, billing.listInvoices);
 router.get('/invoices/:id', billable, billing.getInvoice);
 router.put('/invoices/:id', staff, billing.updateInvoice);
 router.post('/invoices/:id/payments', staff, billing.addPayment);
+router.post('/invoices/:id/submit-payment', authorize(ROLES.USER), billing.submitPayment);
 router.post('/reservations/:id/invoice', staff, billing.createInvoiceForReservation);
+router.put('/payments/:paymentId/validate', authorize(ROLES.ADMIN), billing.validatePayment);
+router.put('/payments/:paymentId/reject', authorize(ROLES.ADMIN), billing.rejectPayment);
 router.get('/payments/:id', billable, billing.getReceipt);
 router.delete('/payments/:id', authorize(ROLES.ADMIN), billing.deletePayment);
 

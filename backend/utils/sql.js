@@ -1,28 +1,6 @@
-// Helpers d'écriture. Les noms de colonnes viennent toujours des schémas de validation
-// (jamais directement de la requête) ; les valeurs sont passées en paramètres.
+import mongoose from 'mongoose';
+import { nextId } from '../models/index.js';
 
-const ident = (name) => `\`${name}\``;
-
-export async function insertRow(db, table, data) {
-  const cols = Object.keys(data);
-  const [res] = await db.query(
-    `INSERT INTO ${ident(table)} (${cols.map(ident).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
-    Object.values(data),
-  );
-  return res.insertId;
-}
-
-export async function updateRow(db, table, id, data) {
-  const cols = Object.keys(data);
-  if (!cols.length) return 0;
-  const [res] = await db.query(
-    `UPDATE ${ident(table)} SET ${cols.map((c) => `${ident(c)} = ?`).join(', ')} WHERE id = ?`,
-    [...Object.values(data), id],
-  );
-  return res.affectedRows;
-}
-
-/** Construit un WHERE à partir de conditions optionnelles : add('v.status = ?', value). */
 export function whereBuilder() {
   const clauses = [];
   const params = [];
@@ -39,19 +17,37 @@ export function whereBuilder() {
 }
 
 export const likeTerm = (q) => `%${String(q).replace(/[\\%_]/g, '\\$&')}%`;
+export const likeRegex = (q) => new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 
-/** Exécute fn(conn) dans une transaction ; annule tout si fn lève une erreur. */
-export async function withTransaction(pool, fn) {
-  const conn = await pool.getConnection();
+export async function withTransaction(_dbOrModel, fn) {
+  const session = await mongoose.startSession();
   try {
-    await conn.beginTransaction();
-    const result = await fn(conn);
-    await conn.commit();
+    let result;
+    await session.withTransaction(async () => {
+      result = await fn({ session });
+    });
     return result;
   } catch (err) {
-    await conn.rollback();
+    // Standalone MongoDB (no replica set) ne supporte pas les transactions.
+    if (/Transaction numbers are only allowed|replica set|Transaction support/i.test(err.message)) {
+      return fn({ session: null });
+    }
     throw err;
   } finally {
-    conn.release();
+    await session.endSession();
   }
+}
+
+export async function insertRow(Model, data, session = null) {
+  const doc = { ...data };
+  if (doc.id == null) doc.id = await nextId(Model.modelName, session);
+  const [created] = await Model.create([doc], session ? { session } : {});
+  return created.id;
+}
+
+export async function updateRow(Model, id, data, session = null) {
+  const keys = Object.keys(data);
+  if (!keys.length) return 0;
+  const res = await Model.updateOne({ id: Number(id) }, { $set: data }, session ? { session } : {});
+  return res.matchedCount || 0;
 }

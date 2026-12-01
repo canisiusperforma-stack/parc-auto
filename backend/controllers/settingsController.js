@@ -1,4 +1,4 @@
-import db from '../config/db.js';
+import { Setting } from '../models/index.js';
 import { parseBody, str, email } from '../utils/validate.js';
 import { ORG_KEYS, getSettings } from '../services/settings.js';
 
@@ -13,18 +13,19 @@ const schema = {
 };
 
 export async function get(_req, res) {
-  res.json(await getSettings(db));
+  res.json(await getSettings(null));
 }
 
 export async function update(req, res) {
   const data = parseBody(req.body, schema, { partial: true });
   for (const key of ORG_KEYS) {
     if (key in data) {
-      await db.query(
-        'INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
-        [key, data[key] ?? ''],
+      await Setting.updateOne(
+        { setting_key: key },
+        { $set: { setting_key: key, setting_value: data[key] ?? '' } },
+        { upsert: true },
       );
     }
   }
-  res.json(await getSettings(db));
+  res.json(await getSettings(null));
 }

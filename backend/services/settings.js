@@ -1,8 +1,9 @@
-// Informations de l'organisation affichées en en-tête des factures, reçus et contrats.
+import { Setting } from '../models/index.js';
+
 export const ORG_KEYS = ['org_name', 'org_address', 'org_city', 'org_phone', 'org_email', 'org_nif', 'org_stat'];
 
-export async function getSettings(db) {
-  const [rows] = await db.query('SELECT setting_key, setting_value FROM settings');
+export async function getSettings(_db) {
+  const rows = await Setting.find({ setting_key: { $in: ORG_KEYS } }).lean();
   const map = Object.fromEntries(rows.map((r) => [r.setting_key, r.setting_value]));
   return Object.fromEntries(ORG_KEYS.map((k) => [k, map[k] ?? '']));
 }

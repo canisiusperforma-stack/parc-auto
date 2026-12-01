@@ -1,21 +1,20 @@
-// Tests d'intégration : base MySQL dédiée "parc_auto_test", recréée à chaque exécution.
-// Lancer : npm test   (MySQL doit tourner)
-process.env.DB_NAME = 'parc_auto_test';
+process.env.MONGODB_URI = process.env.MONGODB_URI_TEST || 'mongodb://127.0.0.1:27017/parc_auto_test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-key-for-parc-auto-tests';
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
+import { connectDB, disconnectDB } from '../config/db.js';
+import { Role, User, VehicleCategory, Setting } from '../models/index.js';
+import { nextId } from '../models/counter.js';
 
 const { default: app } = await import('../app.js');
-const { default: pool } = await import('../config/db.js');
 
 let server;
 let base;
 const tokens = {};
 
-// Dates de test : toujours dans le futur, jamais sur le même créneau que d'autres tests sauf volontairement.
 const at = (dayOffset, hour) => {
   const d = new Date();
   d.setDate(d.getDate() + dayOffset);
@@ -34,27 +33,29 @@ async function api(method, path, { body, token } = {}) {
 }
 
 before(async () => {
-  // Recrée la base de test à partir du vrai schéma.
-  const admin = await mysql.createConnection({
-    host: process.env.DB_HOST || 'localhost',
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    multipleStatements: true,
-  });
-  const schema = readFileSync(new URL('../../database/schema.sql', import.meta.url), 'utf8').replaceAll(
-    'parc_auto',
-    'parc_auto_test',
-  );
-  await admin.query('DROP DATABASE IF EXISTS parc_auto_test');
-  await admin.query(schema);
-  await admin.end();
+  await connectDB(process.env.MONGODB_URI);
+  await mongoose.connection.db.dropDatabase();
+
+  for (const name of ['admin', 'manager', 'user', 'driver']) {
+    await Role.create({ id: await nextId('Role'), name });
+  }
+  for (const name of ['Berline', 'SUV', '4x4', 'Minibus', 'Camion', 'Utilitaire']) {
+    await VehicleCategory.create({ id: await nextId('VehicleCategory'), name, description: null });
+  }
+  const defaults = [
+    ['org_name', 'Mon organisation'], ['org_address', ''], ['org_city', ''],
+    ['org_phone', ''], ['org_email', ''], ['org_nif', ''], ['org_stat', ''],
+  ];
+  for (const [setting_key, setting_value] of defaults) await Setting.create({ setting_key, setting_value });
 
   const hash = await bcrypt.hash('Password1!', 4);
   for (const [role, mail] of [['admin', 'admin@t.mg'], ['manager', 'manager@t.mg'], ['user', 'user1@t.mg'], ['user', 'user2@t.mg']]) {
-    await pool.query(
-      'INSERT INTO users (role_id, first_name, last_name, email, password_hash) VALUES ((SELECT id FROM roles WHERE name = ?), ?, ?, ?, ?)',
-      [role, role, mail, mail, hash],
-    );
+    const roleDoc = await Role.findOne({ name: role }).lean();
+    await User.create({
+      id: await nextId('User'), role_id: roleDoc.id, first_name: role, last_name: mail,
+      email: mail, password_hash: hash, phone: null, active: 1,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    });
   }
 
   server = app.listen(0);
@@ -62,13 +63,14 @@ before(async () => {
 
   for (const mail of ['admin', 'manager', 'user1', 'user2']) {
     const res = await api('POST', '/auth/login', { body: { email: `${mail}@t.mg`, password: 'Password1!' } });
+    assert.equal(res.status, 200, `login ${mail} failed: ${JSON.stringify(res.body)}`);
     tokens[mail] = res.body.token;
   }
 });
 
 after(async () => {
-  server?.close();
-  await pool.end();
+  await new Promise((resolve) => server?.close(resolve));
+  await disconnectDB();
 });
 
 const newVehicle = (reg, extra = {}) =>
@@ -83,7 +85,7 @@ test('connexion : mauvais mot de passe refusé, bon mot de passe accepté', asyn
   assert.equal(bad.status, 401);
   const unknown = await api('POST', '/auth/login', { body: { email: 'nobody@t.mg', password: 'Password1!' } });
   assert.equal(unknown.status, 401);
-  assert.equal(bad.body.message, unknown.body.message, 'même message : pas de fuite sur l\'existence du compte');
+  assert.equal(bad.body.message, unknown.body.message, "même message : pas de fuite sur l'existence du compte");
   assert.ok(tokens.admin);
 });
 
@@ -97,7 +99,7 @@ test('routes protégées : sans jeton 401, avec un mauvais rôle 403', async () 
   assert.equal((await api('GET', '/users', { token: tokens.admin })).status, 200);
 });
 
-test('un compte désactivé perd l\'accès immédiatement', async () => {
+test("un compte désactivé perd l'accès immédiatement", async () => {
   const created = await api('POST', '/users', {
     token: tokens.admin,
     body: { first_name: 'A', last_name: 'B', email: 'tmp@t.mg', password: 'Password1!', role: 'user' },
@@ -156,7 +158,6 @@ test('workflow complet : demande → validation → départ → retour, kilomét
   assert.equal(r.status, 201);
   assert.equal(r.body.status, 'pending');
 
-  // L'utilisateur ne peut pas valider lui-même.
   assert.equal((await api('PUT', `/reservations/${r.body.id}/validate`, { token: tokens.user1 })).status, 403);
 
   const ok = await api('PUT', `/reservations/${r.body.id}/validate`, { token: tokens.manager, body: {} });
@@ -183,16 +184,13 @@ test('anti-chevauchement : même véhicule, périodes qui se recoupent → 409 ;
   const first = await request(tokens.user1, { vehicle_id: v.id, start_at: at(50, 8), end_at: at(50, 18) });
   assert.equal((await api('PUT', `/reservations/${first.body.id}/validate`, { token: tokens.manager, body: {} })).status, 200);
 
-  // Une nouvelle demande sur le créneau déjà validé est refusée d'emblée.
   const overlap = await request(tokens.user2, { vehicle_id: v.id, start_at: at(50, 16), end_at: at(51, 9) });
   assert.equal(overlap.status, 409);
 
-  // Dernier créneau qui commence pile à la fin du précédent : autorisé.
   const touching = await request(tokens.user2, { vehicle_id: v.id, start_at: at(50, 18), end_at: at(51, 9) });
   assert.equal(touching.status, 201);
   assert.equal((await api('PUT', `/reservations/${touching.body.id}/validate`, { token: tokens.manager, body: {} })).status, 200);
 
-  // La disponibilité par période reflète ces réservations.
   const during = await api('GET', `/vehicles/available?start_at=${at(50, 10)}&end_at=${at(50, 12)}`, { token: tokens.user1 });
   assert.ok(!during.body.some((x) => x.id === v.id));
   const later = await api('GET', `/vehicles/available?start_at=${at(60, 10)}&end_at=${at(60, 12)}`, { token: tokens.user1 });
@@ -221,7 +219,7 @@ test('validation sans véhicule refusée ; véhicule en maintenance non réserva
   assert.equal(m.status, 201);
   const vehicle = (await api('GET', `/vehicles/${v.id}`, { token: tokens.manager })).body;
   assert.equal(vehicle.status, 'maintenance');
-  assert.equal(vehicle.mileage, 2000, 'le kilométrage de l\'entretien met à jour le véhicule');
+  assert.equal(vehicle.mileage, 2000, "le kilométrage de l'entretien met à jour le véhicule");
   assert.equal((await request(tokens.user1, { vehicle_id: v.id, start_at: at(81, 8), end_at: at(81, 18) })).status, 409);
 });
 
@@ -292,7 +290,6 @@ test('tableau de bord : compteurs cohérents et alertes', async () => {
 // ---------------------------------------------------------------- facturation, reçus, contrats
 
 let billingSeq = 0;
-/** Réservation validée de user1 sur un véhicule neuf au tarif donné. */
 async function validatedReservation(dayOffset, { rate = 150000, endOffset = 1 } = {}) {
   billingSeq += 1;
   const v = (await newVehicle(`BIL-${billingSeq}`, { daily_rate: rate })).body;
@@ -338,7 +335,6 @@ test('contrat : signature une seule fois, par le personnel', async () => {
 });
 
 test('facture : montant = jours × tarif du véhicule, une seule par réservation', async () => {
-  // 08:00 le jour J → 18:00 le jour J+1 = 34 h → 2 jours facturés
   const { reservation } = await validatedReservation(210, { rate: 150000 });
   const created = await invoiceFor(reservation.id);
   assert.equal(created.status, 201);
@@ -371,11 +367,11 @@ test('facture : visible du demandeur et du personnel uniquement', async () => {
 });
 
 test('paiements : partiel, solde, dépassement refusé, reçu numéroté', async () => {
-  const { reservation } = await validatedReservation(220, { rate: 100000 }); // 2 jours → 200 000
+  const { reservation } = await validatedReservation(220, { rate: 100000 });
   const id = (await invoiceFor(reservation.id)).body.id;
 
   assert.equal((await pay(id, { amount: 0 })).status, 400);
-  assert.equal((await pay(id, { amount: 50000 }, tokens.user1)).status, 403, 'un utilisateur n\'encaisse pas');
+  assert.equal((await pay(id, { amount: 50000 }, tokens.user1)).status, 403, "un utilisateur n'encaisse pas");
 
   const p1 = await pay(id, { amount: 80000, reference: 'MVola 0341234567' });
   assert.equal(p1.status, 201);
@@ -407,9 +403,9 @@ test('paiements : partiel, solde, dépassement refusé, reçu numéroté', async
 });
 
 test('paiements simultanés : numéros de reçu tous différents, solde jamais dépassé', async () => {
-  const { reservation } = await validatedReservation(230, { rate: 100000 }); // 200 000
+  const { reservation } = await validatedReservation(230, { rate: 100000 });
   const id = (await invoiceFor(reservation.id)).body.id;
-  const results = await Promise.all([1, 2, 3, 4].map(() => pay(id, { amount: 60000 }))); // 4 × 60 000 = 240 000 > 200 000
+  const results = await Promise.all([1, 2, 3, 4].map(() => pay(id, { amount: 60000 })));
   assert.equal(results.filter((r) => r.status === 201).length, 3, 'le 4e dépasserait le solde');
   assert.equal(results.filter((r) => r.status === 409).length, 1);
   const doc = (await getInvoice(id)).body;
@@ -418,7 +414,7 @@ test('paiements simultanés : numéros de reçu tous différents, solde jamais d
 });
 
 test('facture : ajustement (remise) contrôlé par rapport aux paiements reçus', async () => {
-  const { reservation } = await validatedReservation(240, { rate: 100000 }); // 200 000
+  const { reservation } = await validatedReservation(240, { rate: 100000 });
   const id = (await invoiceFor(reservation.id)).body.id;
   const upd = await api('PUT', `/invoices/${id}`, { token: tokens.manager, body: { discount: 50000, notes: 'Remise fidélité' } });
   assert.equal(upd.status, 200);
@@ -426,19 +422,18 @@ test('facture : ajustement (remise) contrôlé par rapport aux paiements reçus'
   assert.equal(upd.body.invoice.notes, 'Remise fidélité');
 
   await pay(id, { amount: 100000 });
-  const tooLow = await api('PUT', `/invoices/${id}`, { token: tokens.manager, body: { discount: 150000 } }); // total 50 000 < 100 000 déjà payés
+  const tooLow = await api('PUT', `/invoices/${id}`, { token: tokens.manager, body: { discount: 150000 } });
   assert.equal(tooLow.status, 409);
   const absurd = await api('PUT', `/invoices/${id}`, { token: tokens.manager, body: { discount: 999999 } });
   assert.equal(absurd.status, 400);
   assert.equal((await api('PUT', `/invoices/${id}`, { token: tokens.user1, body: { discount: 1 } })).status, 403);
 
-  // Solder en réduisant le total au montant déjà payé
   const settle = await api('PUT', `/invoices/${id}`, { token: tokens.manager, body: { discount: 100000 } });
   assert.equal(settle.body.invoice.total, 100000);
   assert.equal(settle.body.invoice.status, 'paid');
 });
 
-test('suppression d\'un paiement : administrateur seulement, le statut est recalculé', async () => {
+test("suppression d'un paiement : administrateur seulement, le statut est recalculé", async () => {
   const { reservation } = await validatedReservation(250, { rate: 100000 });
   const id = (await invoiceFor(reservation.id)).body.id;
   const p = await pay(id, { amount: 200000 });
@@ -464,7 +459,7 @@ test('annulation de la réservation : facture impayée annulée, facture déjà 
   assert.equal((await getInvoice(invB)).body.invoice.status, 'partial', 'des paiements existent : décision du personnel');
 });
 
-test('paramètres de l\'organisation : lecture personnel, écriture administrateur, repris dans les documents', async () => {
+test("paramètres de l'organisation : lecture personnel, écriture administrateur, repris dans les documents", async () => {
   assert.equal((await api('GET', '/settings', { token: tokens.user1 })).status, 403);
   assert.equal((await api('GET', '/settings', { token: tokens.manager })).status, 200);
   assert.equal((await api('PUT', '/settings', { token: tokens.manager, body: { org_name: 'X' } })).status, 403);
@@ -478,6 +473,47 @@ test('paramètres de l\'organisation : lecture personnel, écriture administrate
   const doc = (await getInvoice(id, tokens.user1)).body;
   assert.equal(doc.org.name, 'Transports Rakoto');
   assert.equal(doc.org.nif, '123456');
+});
+
+test('échéance de paiement = départ − 7 j et rappel client 2 j avant l’échéance', async () => {
+  // départ dans 9 jours → échéance dans 2 jours → rappel aujourd'hui (date locale).
+  const { reservation } = await validatedReservation(9, { rate: 100000 });
+  const inv = await invoiceFor(reservation.id);
+  assert.equal(inv.status, 201, JSON.stringify(inv.body));
+  const doc = (await getInvoice(inv.body.id)).body;
+  const start = String(doc.reservation.start_at).slice(0, 10);
+  const d = new Date(`${start}T00:00:00`);
+  d.setDate(d.getDate() - 7);
+  const p = (n) => String(n).padStart(2, '0');
+  const expected = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  assert.equal(doc.invoice.payment_deadline, expected);
+
+  const reminders = async () => (await api('GET', '/notifications', { token: tokens.user1 })).body.notifications
+    .filter((n) => String(n.meta?.key || '').startsWith(`payment-deadline:${inv.body.id}:`));
+  assert.equal((await reminders()).length, 0);
+
+  const run = await api('POST', '/automation/run-reminders', { token: tokens.manager });
+  assert.equal(run.status, 200, JSON.stringify(run.body));
+  assert.ok(run.body.payment_reminders >= 1, 'le rappel de paiement doit être déclenché');
+  const sent = await reminders();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].title, 'Rappel de paiement');
+
+  // Relancer le scan ne doit pas envoyer le même rappel deux fois.
+  await api('POST', '/automation/run-reminders', { token: tokens.manager });
+  assert.equal((await reminders()).length, 1);
+});
+
+test('rappel rattrapé si la facture est créée dans la fenêtre de relance', async () => {
+  // Départ dans 8 jours → échéance demain → relance prévue hier : elle part aujourd'hui.
+  const { reservation } = await validatedReservation(8, { rate: 100000 });
+  const inv = await invoiceFor(reservation.id);
+  assert.equal(inv.status, 201, JSON.stringify(inv.body));
+  await api('POST', '/automation/run-reminders', { token: tokens.manager });
+  const notes = (await api('GET', '/notifications', { token: tokens.user1 })).body.notifications
+    .filter((n) => String(n.meta?.key || '').startsWith(`payment-deadline:${inv.body.id}:`));
+  assert.equal(notes.length, 1, 'le rappel doit être rattrapé même si le jour prévu est passé');
+  assert.equal(notes[0].title, 'Rappel de paiement');
 });
 
 test('numéros de factures : séquence continue, sans trou ni doublon', async () => {

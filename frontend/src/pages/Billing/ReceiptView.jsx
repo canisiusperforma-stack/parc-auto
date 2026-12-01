@@ -16,7 +16,7 @@ export default function ReceiptView() {
   const settled = p.balance_after <= 0;
 
   return (
-    <DocumentPage title={`Reçu ${p.number}`} backTo={`/invoices/${invoice.id}`}>
+    <DocumentPage title={`Reçu ${p.number}`} backTo={`/app/invoices/${invoice.id}`}>
       <Stamp tone={settled ? 'green' : 'amber'}>{settled ? 'SOLDÉ' : 'ACOMPTE'}</Stamp>
       <DocHeader org={org} kind="REÇU DE PAIEMENT" number={p.number} dateLabel={`Le ${formatDateLong(p.paid_at)}`} />
 
@@ -27,7 +27,7 @@ export default function ReceiptView() {
           {client.phone && <div>{client.phone}</div>}
         </DocParty>
         <DocParty label="Règlement de la facture">
-          <strong><Link to={`/invoices/${invoice.id}`}>{invoice.number}</Link></strong>
+          <strong><Link to={`/app/invoices/${invoice.id}`}>{invoice.number}</Link></strong>
           <div>Réservation n° {r.id} — {r.destination}</div>
           {vehicle && <div>{vehicle.brand} {vehicle.model} ({vehicle.registration})</div>}
         </DocParty>

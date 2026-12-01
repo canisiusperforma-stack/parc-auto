@@ -1,7 +1,7 @@
-import db from '../config/db.js';
+import { VehicleMaintenance, Vehicle, Reservation } from '../models/index.js';
 import { conflict, notFound } from '../utils/httpError.js';
 import { parseBody, str, int, num, date, bool, enumOf } from '../utils/validate.js';
-import { insertRow, updateRow, whereBuilder, withTransaction } from '../utils/sql.js';
+import { insertRow, updateRow, withTransaction } from '../utils/sql.js';
 
 export const MAINTENANCE_TYPES = ['vidange', 'pneus', 'freinage', 'batterie', 'revision', 'reparation', 'controle_technique'];
 
@@ -17,62 +17,75 @@ const schema = {
   next_mileage: int({ min: 0 }),
 };
 
-const SELECT = `SELECT m.*, v.registration, v.brand, v.model
-                  FROM vehicle_maintenance m JOIN vehicles v ON v.id = m.vehicle_id`;
+async function toRow(m) {
+  if (!m) return null;
+  const v = await Vehicle.findOne({ id: m.vehicle_id }, { registration: 1, brand: 1, model: 1 }).lean();
+  return { ...m, registration: v?.registration ?? null, brand: v?.brand ?? null, model: v?.model ?? null };
+}
 
 export async function list(req, res) {
-  const w = whereBuilder();
-  if (req.query.vehicle_id) w.add('m.vehicle_id = ?', Number(req.query.vehicle_id));
-  if (req.query.type) w.add('m.type = ?', String(req.query.type));
-  const [rows] = await db.query(`${SELECT} ${w.sql} ORDER BY m.maintenance_date DESC, m.id DESC`, w.params);
-  res.json(rows);
+  const filter = {};
+  if (req.query.vehicle_id) filter.vehicle_id = Number(req.query.vehicle_id);
+  if (req.query.type) filter.type = String(req.query.type);
+  const rows = await VehicleMaintenance.find(filter).sort({ maintenance_date: -1, id: -1 }).lean();
+  res.json(await Promise.all(rows.map(toRow)));
 }
 
 export async function getOne(req, res) {
-  const [[row]] = await db.query(`${SELECT} WHERE m.id = ?`, [req.params.id]);
+  const row = await VehicleMaintenance.findOne({ id: Number(req.params.id) }).lean();
   if (!row) throw notFound('Entretien introuvable');
-  res.json(row);
+  res.json(await toRow(row));
 }
 
-/**
- * Enregistre un entretien. Effets de bord voulus (spec §15, §18) :
- *  - le kilométrage relevé met à jour celui du véhicule s'il est supérieur ;
- *  - `put_in_maintenance: true` place le véhicule en maintenance (donc non réservable).
- */
 export async function create(req, res) {
   const { put_in_maintenance, ...data } = parseBody(req.body, { ...schema, put_in_maintenance: bool() });
 
-  const id = await withTransaction(db, async (conn) => {
-    const [[vehicle]] = await conn.query('SELECT id, status FROM vehicles WHERE id = ? FOR UPDATE', [data.vehicle_id]);
+  const id = await withTransaction(null, async (conn) => {
+    const session = conn.session;
+    const vq = Vehicle.findOne({ id: data.vehicle_id });
+    if (session) vq.session(session);
+    const vehicle = await vq;
     if (!vehicle) throw notFound('Véhicule introuvable');
-    if (put_in_maintenance && vehicle.status === 'in_mission') {
-      throw conflict('Ce véhicule est en mission : terminez la mission avant de le mettre en maintenance');
+    if (put_in_maintenance) {
+      if (vehicle.status === 'in_mission') {
+        throw conflict('Ce véhicule est en mission : terminez la mission avant de le mettre en maintenance');
+      }
+      const blocking = await Reservation.exists({
+        vehicle_id: data.vehicle_id,
+        status: { $in: ['validated', 'in_progress'] },
+      }).session(session || null);
+      if (blocking) {
+        throw conflict('Ce véhicule a des réservations validées/en cours : impossible de le mettre en maintenance maintenant');
+      }
     }
 
-    const newId = await insertRow(conn, 'vehicle_maintenance', { ...data, created_by: req.user.id });
-    if (data.mileage != null) {
-      await conn.query('UPDATE vehicles SET mileage = GREATEST(mileage, ?) WHERE id = ?', [data.mileage, data.vehicle_id]);
-    }
-    if (put_in_maintenance) {
-      await conn.query("UPDATE vehicles SET status = 'maintenance' WHERE id = ?", [data.vehicle_id]);
+    const newId = await insertRow(VehicleMaintenance, { ...data, created_by: req.user.id, created_at: new Date().toISOString() }, session);
+    const updates = {};
+    if (data.mileage != null && data.mileage > (vehicle.mileage || 0)) updates.mileage = data.mileage;
+    if (put_in_maintenance) updates.status = 'maintenance';
+    if (Object.keys(updates).length) {
+      updates.updated_at = new Date().toISOString();
+      const uq = Vehicle.updateOne({ id: data.vehicle_id }, { $set: updates });
+      if (session) uq.session(session);
+      await uq;
     }
     return newId;
   });
 
-  const [[row]] = await db.query(`${SELECT} WHERE m.id = ?`, [id]);
-  res.status(201).json(row);
+  const row = await VehicleMaintenance.findOne({ id }).lean();
+  res.status(201).json(await toRow(row));
 }
 
 export async function update(req, res) {
-  const [[exists]] = await db.query('SELECT id FROM vehicle_maintenance WHERE id = ?', [req.params.id]);
+  const exists = await VehicleMaintenance.findOne({ id: Number(req.params.id) }).lean();
   if (!exists) throw notFound('Entretien introuvable');
-  await updateRow(db, 'vehicle_maintenance', req.params.id, parseBody(req.body, schema, { partial: true }));
-  const [[row]] = await db.query(`${SELECT} WHERE m.id = ?`, [req.params.id]);
-  res.json(row);
+  await updateRow(VehicleMaintenance, req.params.id, parseBody(req.body, schema, { partial: true }));
+  const row = await VehicleMaintenance.findOne({ id: Number(req.params.id) }).lean();
+  res.json(await toRow(row));
 }
 
 export async function remove(req, res) {
-  const [result] = await db.query('DELETE FROM vehicle_maintenance WHERE id = ?', [req.params.id]);
-  if (!result.affectedRows) throw notFound('Entretien introuvable');
+  const result = await VehicleMaintenance.deleteOne({ id: Number(req.params.id) });
+  if (!result.deletedCount) throw notFound('Entretien introuvable');
   res.status(204).end();
 }

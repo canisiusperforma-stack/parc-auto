@@ -1,31 +1,30 @@
-// Règles de disponibilité. Seules les réservations validées ou en cours occupent un créneau ;
-// deux périodes se chevauchent si  début_A < fin_B  ET  fin_A > début_B  (les bornes qui se touchent sont permises).
-const BLOCKING = "('validated','in_progress')";
+import { Reservation } from '../models/index.js';
 
-async function overlapping(db, column, id, start, end, excludeId) {
-  const [rows] = await db.query(
-    `SELECT id, start_at, end_at FROM reservations
-      WHERE ${column} = ? AND status IN ${BLOCKING}
-        AND start_at < ? AND end_at > ? AND id <> ?
-      LIMIT 1`,
-    [id, end, start, excludeId ?? 0],
-  );
-  return rows[0] || null;
+const BLOCKING = ['validated', 'in_progress'];
+
+export async function vehicleConflict(_db, vehicleId, start, end, excludeId, session = null) {
+  const q = Reservation.findOne({
+    vehicle_id: Number(vehicleId),
+    status: { $in: BLOCKING },
+    start_at: { $lt: end },
+    end_at: { $gt: start },
+    ...(excludeId ? { id: { $ne: Number(excludeId) } } : {}),
+  }, { id: 1, start_at: 1, end_at: 1 }).lean();
+  if (session) q.session(session);
+  return q;
 }
 
-export const vehicleConflict = (db, vehicleId, start, end, excludeId) =>
-  overlapping(db, 'vehicle_id', vehicleId, start, end, excludeId);
+export async function driverConflict(_db, driverId, start, end, excludeId, session = null) {
+  const q = Reservation.findOne({
+    driver_id: Number(driverId),
+    status: { $in: BLOCKING },
+    start_at: { $lt: end },
+    end_at: { $gt: start },
+    ...(excludeId ? { id: { $ne: Number(excludeId) } } : {}),
+  }, { id: 1, start_at: 1, end_at: 1 }).lean();
+  if (session) q.session(session);
+  return q;
+}
 
-export const driverConflict = (db, driverId, start, end, excludeId) =>
-  overlapping(db, 'driver_id', driverId, start, end, excludeId);
-
-/** Fragment SQL : véhicules libres sur [start, end] (à utiliser avec deux paramètres : end, start). */
-export const VEHICLE_FREE_SQL = `NOT EXISTS (
-  SELECT 1 FROM reservations r
-   WHERE r.vehicle_id = v.id AND r.status IN ${BLOCKING}
-     AND r.start_at < ? AND r.end_at > ?)`;
-
-export const DRIVER_FREE_SQL = `NOT EXISTS (
-  SELECT 1 FROM reservations r
-   WHERE r.driver_id = d.id AND r.status IN ${BLOCKING}
-     AND r.start_at < ? AND r.end_at > ?)`;
+export const VEHICLE_FREE_SQL = null;
+export const DRIVER_FREE_SQL = null;
